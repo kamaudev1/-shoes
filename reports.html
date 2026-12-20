@@ -6,14 +6,13 @@
   <title>Reports - SoulHub</title>
   <link href="https://fonts.googleapis.com/css2?family=Cinzel:wght@400;500;600&family=Lato:wght@300;400;700&display=swap" rel="stylesheet">
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
-  
-  <!-- Libraries for Excel & PDF generation -->
+
   <script src="https://cdn.sheetjs.com/xlsx-0.20.0/package/dist/xlsx.full.min.js"></script>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf-autotable/3.8.1/jspdf.plugin.autotable.min.js"></script>
-  
+
   <link rel="stylesheet" href="style.css">
-  
+
   <style>
     .filter-controls {
       display: flex;
@@ -41,18 +40,60 @@
       font-weight: 600;
       transition: all 0.2s;
     }
-    .btn-export:hover:not(:disabled) {
-      background: rgba(209, 178, 124, 0.15);
+    .btn-export:hover:not(:disabled) { background: rgba(209, 178, 124, 0.15); }
+    .btn-export:disabled { opacity: 0.3; cursor: not-allowed; }
+
+    /* --- Danger buttons --- */
+    .btn-danger {
+      padding: 8px 14px;
+      background: transparent;
+      border: 1px solid #c0392b;
+      color: #e74c3c;
+      border-radius: 6px;
+      cursor: pointer;
+      font-family: "Lato", sans-serif;
+      font-size: 13px;
+      font-weight: 600;
+      transition: all 0.2s;
     }
-    .btn-export:disabled {
-      opacity: 0.3;
-      cursor: not-allowed;
+    .btn-danger:hover:not(:disabled) {
+      background: rgba(192, 57, 43, 0.15);
     }
+    .btn-danger:disabled { opacity: 0.3; cursor: not-allowed; }
+
+    .btn-row-delete {
+      background: transparent;
+      border: 1px solid rgba(231, 76, 60, 0.4);
+      color: #e74c3c;
+      border-radius: 5px;
+      padding: 3px 8px;
+      font-size: 12px;
+      cursor: pointer;
+      line-height: 1;
+    }
+    .btn-row-delete:hover { background: rgba(192, 57, 43, 0.2); }
+
+    .toast {
+      position: fixed;
+      bottom: 20px;
+      left: 50%;
+      transform: translateX(-50%);
+      background: #222;
+      color: #fff;
+      padding: 12px 20px;
+      border-radius: 8px;
+      font-size: 14px;
+      box-shadow: 0 4px 16px rgba(0,0,0,0.4);
+      z-index: 9999;
+      border: 1px solid var(--gold);
+    }
+    .toast.error { border-color: #e74c3c; color: #e74c3c; }
+
     @media (max-width: 700px) {
       .filter-bar { flex-direction: column; align-items: flex-start; }
       .filter-controls { width: 100%; flex-direction: column; align-items: stretch; }
-      .download-group { justify-content: space-between; }
-      .btn-export { flex: 1; text-align: center; }
+      .download-group { justify-content: space-between; flex-wrap: wrap; }
+      .btn-export, .btn-danger { flex: 1; text-align: center; }
     }
   </style>
 </head>
@@ -115,10 +156,10 @@
     </header>
 
     <div id="reports-container">
-      
+
       <div class="filter-bar">
         <h2 style="font-family: 'Cinzel', serif;">Sales Performance</h2>
-        
+
         <div class="filter-controls">
           <select id="date-filter" class="date-filter">
             <option value="today" selected>Today's Sales</option>
@@ -126,13 +167,17 @@
             <option value="30days">This Month</option>
             <option value="all">All Time</option>
           </select>
-          
-          <!-- NEW EXPORT BUTTONS -->
+
           <div class="download-group">
             <button class="btn-export" onclick="exportCSV()">CSV</button>
             <button class="btn-export" onclick="exportExcel()">Excel</button>
             <button class="btn-export" onclick="exportPDF()">PDF</button>
           </div>
+
+          <!-- NEW: Delete today's report -->
+          <button class="btn-danger" id="btn-delete-today" onclick="deleteTodaysReport()">
+            🗑 Delete Today's Report
+          </button>
         </div>
       </div>
 
@@ -168,10 +213,11 @@
               <th>Items</th>
               <th>Revenue</th>
               <th>Profit</th>
+              <th style="width: 60px;">&nbsp;</th>
             </tr>
           </thead>
           <tbody id="sales-table-body">
-            <tr><td colspan="5" style="text-align: center; color: var(--muted);">Loading report data...</td></tr>
+            <tr><td colspan="6" style="text-align: center; color: var(--muted);">Loading report data...</td></tr>
           </tbody>
         </table>
       </div>
@@ -180,281 +226,470 @@
   </main>
 
   <script src="app.js"></script>
-  
+
   <script>
     let allSales = [];
     let currentFilteredSales = [];
-    let currentReportData = []; // Standardized data array for exports
+    let currentReportData = [];
     let grandTotals = { revenue: 0, cost: 0, profit: 0, items: 0 };
 
-    window.addEventListener('appReady', async () => {
-        if (window.currentUserRole !== 'owner' && window.currentUserRole !== 'manager') {
-            document.getElementById('reports-container').innerHTML = `
-              <div class="unauthorized-panel">
-                <h2>Access Denied</h2>
-                <p>Only Owners and Managers are allowed to view financial reports.</p>
-              </div>
-            `;
-            return;
-        }
-
-        await loadSalesData();
-
-        document.getElementById('date-filter').addEventListener('change', () => {
-            renderReport();
-        });
-    });
-
-    async function loadSalesData() {
-        const { data, error } = await supabaseClient
-            .from('sales')
-            .select('*')
-            .order('created_at', { ascending: false });
-
-        if (error) {
-            document.getElementById('sales-table-body').innerHTML = `<tr><td colspan="5" style="color: var(--error);">Error loading data: ${error.message}</td></tr>`;
-            return;
-        }
-
-        allSales = data;
-        renderReport();
+    // ----------------------------------------------------------
+    //  Helpers
+    // ----------------------------------------------------------
+    function showToast(msg, isError = false) {
+      const t = document.createElement('div');
+      t.className = 'toast' + (isError ? ' error' : '');
+      t.textContent = msg;
+      document.body.appendChild(t);
+      setTimeout(() => t.remove(), 3000);
     }
 
+    function logErr(ctx, err) {
+      console.error(`[REPORTS ERROR] ${ctx}:`, err);
+    }
+
+    function fmtKES(n) {
+      return new Intl.NumberFormat('en-KE', { style: 'currency', currency: 'KES' }).format(n);
+    }
+
+    // ----------------------------------------------------------
+    //  Init
+    // ----------------------------------------------------------
+    window.addEventListener('appReady', async () => {
+      if (window.currentUserRole !== 'owner' && window.currentUserRole !== 'manager') {
+        document.getElementById('reports-container').innerHTML = `
+          <div class="unauthorized-panel">
+            <h2>Access Denied</h2>
+            <p>Only Owners and Managers are allowed to view financial reports.</p>
+          </div>
+        `;
+        return;
+      }
+
+      await loadSalesData();
+
+      document.getElementById('date-filter').addEventListener('change', () => {
+        renderReport();
+      });
+    });
+
+    // ----------------------------------------------------------
+    //  Load all sales
+    // ----------------------------------------------------------
+    async function loadSalesData() {
+      try {
+        const { data, error } = await supabaseClient
+          .from('sales')
+          .select('*')
+          .order('created_at', { ascending: false });
+
+        if (error) throw error;
+
+        allSales = data || [];
+        renderReport();
+      } catch (err) {
+        logErr('loadSalesData', err);
+        document.getElementById('sales-table-body').innerHTML =
+          `<tr><td colspan="6" style="color: var(--error);">Error loading data: ${err.message}</td></tr>`;
+      }
+    }
+
+    // ----------------------------------------------------------
+    //  Filter + render
+    // ----------------------------------------------------------
     function getFilteredSales(filter) {
-        const now = new Date();
-        const todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
-        
-        return allSales.filter(sale => {
-            const saleDate = new Date(sale.created_at).getTime();
-            if (filter === 'today') return saleDate >= todayStart;
-            if (filter === '7days') return saleDate >= (todayStart - (7 * 24 * 60 * 60 * 1000));
-            if (filter === '30days') return saleDate >= (todayStart - (30 * 24 * 60 * 60 * 1000));
-            return true;
-        });
+      const now = new Date();
+      const todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+
+      return allSales.filter(sale => {
+        const saleDate = new Date(sale.created_at).getTime();
+        if (filter === 'today') return saleDate >= todayStart;
+        if (filter === '7days') return saleDate >= (todayStart - 7 * 864e5);
+        if (filter === '30days') return saleDate >= (todayStart - 30 * 864e5);
+        return true;
+      });
     }
 
     function renderReport() {
-        const filter = document.getElementById('date-filter').value;
-        currentFilteredSales = getFilteredSales(filter);
+      const filter = document.getElementById('date-filter').value;
+      currentFilteredSales = getFilteredSales(filter);
 
-        let totalRevenue = 0;
-        let totalCost = 0;
-        let totalItems = 0;
-        currentReportData = []; // Reset for export
+      let totalRevenue = 0, totalCost = 0, totalItems = 0;
+      currentReportData = [];
 
-        currentFilteredSales.forEach(sale => {
-            let saleCost = 0;
-            let itemsSummary = [];
-            
-            if (sale.items && Array.isArray(sale.items)) {
-                sale.items.forEach(item => {
-                    saleCost += ((Number(item.cost_price) || 0) * (Number(item.quantity) || 1));
-                    itemsSummary.push(`${item.quantity}x ${item.name} (Sz ${item.size})`);
-                    totalItems += Number(item.quantity) || 1;
-                });
-            }
-            
-            const saleRevenue = Number(sale.total_amount) || 0;
-            const saleProfit = saleRevenue - saleCost;
-            totalRevenue += saleRevenue;
-            totalCost += saleCost;
+      currentFilteredSales.forEach(sale => {
+        let saleCost = 0;
+        const itemsSummary = [];
 
-            const dateObj = new Date(sale.created_at);
-
-            // Push to export array
-            currentReportData.push({
-                Date: dateObj.toLocaleDateString('en-KE'),
-                Time: dateObj.toLocaleTimeString('en-KE', { hour: '2-digit', minute: '2-digit' }),
-                Receipt: sale.receipt_number,
-                Items: itemsSummary.join(' | '),
-                Revenue: saleRevenue,
-                Cost: saleCost,
-                Profit: saleProfit
-            });
-        });
-
-        const totalProfit = totalRevenue - totalCost;
-        const margin = totalRevenue > 0 ? ((totalProfit / totalRevenue) * 100).toFixed(1) : 0;
-        const formatKsh = (val) => new Intl.NumberFormat('en-KE', { style: 'currency', currency: 'KES' }).format(val);
-        
-        grandTotals = { revenue: totalRevenue, cost: totalCost, profit: totalProfit, items: totalItems };
-
-        document.getElementById('metric-revenue').textContent = formatKsh(totalRevenue);
-        document.getElementById('metric-cost').textContent = formatKsh(totalCost);
-        document.getElementById('metric-profit').textContent = formatKsh(totalProfit);
-        document.getElementById('metric-items').textContent = totalItems;
-        document.getElementById('metric-transactions').textContent = `${currentFilteredSales.length} Transactions`;
-        document.getElementById('metric-margin').textContent = `${margin}% margin`;
-        
-        const tbody = document.getElementById('sales-table-body');
-        tbody.innerHTML = '';
-
-        if (currentFilteredSales.length === 0) {
-            tbody.innerHTML = `<tr><td colspan="5" style="text-align: center; color: var(--muted);">No sales found for this period.</td></tr>`;
-            return;
+        if (sale.items && Array.isArray(sale.items)) {
+          sale.items.forEach(item => {
+            saleCost += (Number(item.cost_price) || 0) * (Number(item.quantity) || 1);
+            itemsSummary.push(`${item.quantity}x ${item.name} (Sz ${item.size})`);
+            totalItems += Number(item.quantity) || 1;
+          });
         }
 
-        currentFilteredSales.forEach((sale, index) => {
-            const rowData = currentReportData[index];
-            const profitClass = rowData.Profit >= 0 ? 'text-success' : 'text-error';
-            
-            tbody.innerHTML += `
-                <tr>
-                  <td style="white-space: nowrap;">${rowData.Date}, ${rowData.Time}</td>
-                  <td><span class="badge">${sale.receipt_number}</span></td>
-                  <td style="font-size: 12px; color: var(--muted); max-width: 250px;">${rowData.Items.split(' | ').join('<br>')}</td>
-                  <td style="font-family: 'Cinzel', serif;">${formatKsh(rowData.Revenue)}</td>
-                  <td class="${profitClass}" style="font-weight: 600;">${formatKsh(rowData.Profit)}</td>
-                </tr>
-            `;
+        const saleRevenue = Number(sale.total_amount) || 0;
+        const saleProfit = saleRevenue - saleCost;
+        totalRevenue += saleRevenue;
+        totalCost += saleCost;
+
+        const dateObj = new Date(sale.created_at);
+
+        currentReportData.push({
+          id: sale.id, // <-- needed for delete
+          Date: dateObj.toLocaleDateString('en-KE'),
+          Time: dateObj.toLocaleTimeString('en-KE', { hour: '2-digit', minute: '2-digit' }),
+          Receipt: sale.receipt_number,
+          Items: itemsSummary.join(' | '),
+          Revenue: saleRevenue,
+          Cost: saleCost,
+          Profit: saleProfit
         });
+      });
+
+      const totalProfit = totalRevenue - totalCost;
+      const margin = totalRevenue > 0 ? ((totalProfit / totalRevenue) * 100).toFixed(1) : 0;
+      grandTotals = { revenue: totalRevenue, cost: totalCost, profit: totalProfit, items: totalItems };
+
+      document.getElementById('metric-revenue').textContent = fmtKES(totalRevenue);
+      document.getElementById('metric-cost').textContent = fmtKES(totalCost);
+      document.getElementById('metric-profit').textContent = fmtKES(totalProfit);
+      document.getElementById('metric-items').textContent = totalItems;
+      document.getElementById('metric-transactions').textContent =
+        `${currentFilteredSales.length} Transactions`;
+      document.getElementById('metric-margin').textContent = `${margin}% margin`;
+
+      // Enable/disable Delete Today button
+      const todaySales = getFilteredSales('today');
+      const btnDeleteToday = document.getElementById('btn-delete-today');
+      btnDeleteToday.disabled = todaySales.length === 0;
+      btnDeleteToday.textContent = todaySales.length > 0
+        ? `🗑 Delete Today's Report (${todaySales.length})`
+        : `🗑 Delete Today's Report`;
+
+      const tbody = document.getElementById('sales-table-body');
+      tbody.innerHTML = '';
+
+      if (currentFilteredSales.length === 0) {
+        tbody.innerHTML = `<tr><td colspan="6" style="text-align: center; color: var(--muted);">No sales found for this period.</td></tr>`;
+        return;
+      }
+
+      currentFilteredSales.forEach((sale, index) => {
+        const rowData = currentReportData[index];
+        const profitClass = rowData.Profit >= 0 ? 'text-success' : 'text-error';
+
+        tbody.innerHTML += `
+          <tr>
+            <td style="white-space: nowrap;">${rowData.Date}, ${rowData.Time}</td>
+            <td><span class="badge">${sale.receipt_number}</span></td>
+            <td style="font-size: 12px; color: var(--muted); max-width: 250px;">${rowData.Items.split(' | ').join('<br>')}</td>
+            <td style="font-family: 'Cinzel', serif;">${fmtKES(rowData.Revenue)}</td>
+            <td class="${profitClass}" style="font-weight: 600;">${fmtKES(rowData.Profit)}</td>
+            <td>
+              <button class="btn-row-delete"
+                onclick="deleteSingleSale('${sale.id}', '${sale.receipt_number}')"
+                title="Delete this sale">✕</button>
+            </td>
+          </tr>
+        `;
+      });
     }
 
+    // ----------------------------------------------------------
+    //  Restore stock helper
+    //  Takes an array of sale objects → increments product stock back
+    // ----------------------------------------------------------
+    async function restoreStockForSales(sales) {
+      // Aggregate quantities per (product_id, size)
+      const restoreMap = new Map(); // key = `${id}|${size}`
+
+      sales.forEach(sale => {
+        if (!Array.isArray(sale.items)) return;
+        sale.items.forEach(item => {
+          const size = Number(item.size);
+          const qty = Number(item.quantity) || 1;
+          if (!item.id || !size) return;
+          const key = `${item.id}|${size}`;
+          restoreMap.set(key, (restoreMap.get(key) || 0) + qty);
+        });
+      });
+
+      if (restoreMap.size === 0) return;
+
+      // Fetch current stock for affected products
+      const productIds = [...new Set([...restoreMap.keys()].map(k => k.split('|')[0]))];
+      const { data: products, error: fetchErr } = await supabaseClient
+        .from('products')
+        .select('*')
+        .in('id', productIds);
+
+      if (fetchErr) throw new Error(`Could not fetch products to restore stock: ${fetchErr.message}`);
+
+      const productMap = new Map(products.map(p => [p.id, p]));
+
+      // For each (product, size) pair, increment stock
+      for (const [key, qty] of restoreMap.entries()) {
+        const [id, sizeStr] = key.split('|');
+        const product = productMap.get(id);
+        if (!product) continue;
+
+        const current = Number(product[`size_${sizeStr}`]) || 0;
+        const restored = current + qty;
+
+        const { data: updated, error: updErr } = await supabaseClient
+          .from('products')
+          .update({ [`size_${sizeStr}`]: restored })
+          .eq('id', id)
+          .select();
+
+        if (updErr) throw new Error(`Stock restore failed for ${product.name} (Sz ${sizeStr}): ${updErr.message}`);
+        if (!updated || updated.length === 0) {
+          throw new Error(`Stock restore blocked for ${product.name} (Sz ${sizeStr}). Check RLS on products.`);
+        }
+
+        product[`size_${sizeStr}`] = restored;
+      }
+    }
+
+    // ----------------------------------------------------------
+    //  Delete a SINGLE sale
+    // ----------------------------------------------------------
+    window.deleteSingleSale = async function (saleId, receiptNumber) {
+      const ok = confirm(
+        `Delete sale ${receiptNumber}?\n\n` +
+        `This will:\n` +
+        `• Remove the sale from reports\n` +
+        `• RESTORE the sold items back into inventory stock\n\n` +
+        `This cannot be undone.`
+      );
+      if (!ok) return;
+
+      try {
+        // Find the sale object (need items to restore stock)
+        const sale = allSales.find(s => s.id === saleId);
+        if (!sale) throw new Error('Sale not found in local data.');
+
+        // 1. Restore stock FIRST (safer: if delete fails, stock is wrong but sale still exists)
+        await restoreStockForSales([sale]);
+
+        // 2. Delete the sale — with .select() to detect silent RLS blocks
+        const { data: deleted, error: delErr } = await supabaseClient
+          .from('sales')
+          .delete()
+          .eq('id', saleId)
+          .select();
+
+        if (delErr) throw new Error(`Delete failed: ${delErr.message}`);
+        if (!deleted || deleted.length === 0) {
+          throw new Error(`Delete blocked — no rows removed. Check RLS DELETE policy on sales.`);
+        }
+
+        showToast(`Sale ${receiptNumber} deleted. Stock restored.`);
+        await loadSalesData();
+      } catch (err) {
+        logErr('deleteSingleSale', err);
+        alert(`Could not delete sale:\n\n${err.message}`);
+      }
+    };
+
+    // ----------------------------------------------------------
+    //  Delete ALL today's sales
+    // ----------------------------------------------------------
+    window.deleteTodaysReport = async function () {
+      const todaySales = getFilteredSales('today');
+
+      if (todaySales.length === 0) {
+        showToast('No sales today to delete.', true);
+        return;
+      }
+
+      const totalRev = todaySales.reduce((s, x) => s + (Number(x.total_amount) || 0), 0);
+      const totalItems = todaySales.reduce((s, x) => {
+        if (!Array.isArray(x.items)) return s;
+        return s + x.items.reduce((a, i) => a + (Number(i.quantity) || 0), 0);
+      }, 0);
+
+      const ok = confirm(
+        `Delete TODAY'S REPORT?\n\n` +
+        `• ${todaySales.length} sale(s)\n` +
+        `• ${totalItems} item(s)\n` +
+        `• KSh ${totalRev.toLocaleString()} revenue\n\n` +
+        `All sold items will be RESTORED back into inventory stock.\n\n` +
+        `This cannot be undone.`
+      );
+      if (!ok) return;
+
+      // Second confirmation for safety
+      const confirmText = prompt('Type DELETE to confirm:');
+      if (confirmText !== 'DELETE') {
+        showToast('Cancelled.', true);
+        return;
+      }
+
+      const btn = document.getElementById('btn-delete-today');
+      btn.disabled = true;
+      btn.textContent = 'Deleting...';
+
+      try {
+        // 1. Restore stock for ALL today's sales
+        await restoreStockForSales(todaySales);
+
+        // 2. Delete all today's sales
+        const ids = todaySales.map(s => s.id);
+        const { data: deleted, error: delErr } = await supabaseClient
+          .from('sales')
+          .delete()
+          .in('id', ids)
+          .select();
+
+        if (delErr) throw new Error(`Delete failed: ${delErr.message}`);
+        if (!deleted || deleted.length === 0) {
+          throw new Error(`Delete blocked — no rows removed. Check RLS DELETE policy on sales.`);
+        }
+        if (deleted.length !== ids.length) {
+          throw new Error(
+            `Partial delete: ${deleted.length} of ${ids.length} removed. ` +
+            `Check RLS DELETE policy on sales.`
+          );
+        }
+
+        showToast(`Today's report deleted (${deleted.length} sale(s)). Stock restored.`);
+        await loadSalesData();
+      } catch (err) {
+        logErr('deleteTodaysReport', err);
+        alert(`Could not delete today's report:\n\n${err.message}\n\nReload the page to see current state.`);
+        await loadSalesData();
+      } finally {
+        btn.disabled = false;
+        btn.textContent = `🗑 Delete Today's Report`;
+      }
+    };
+
     // ==========================================
-    // EXPORT FUNCTIONS
+    // EXPORT FUNCTIONS (unchanged)
     // ==========================================
-    
+
     function getFilterLabel() {
-        const sel = document.getElementById('date-filter');
-        return sel.options[sel.selectedIndex].text;
+      const sel = document.getElementById('date-filter');
+      return sel.options[sel.selectedIndex].text;
     }
 
     function getFilename(ext) {
-        const filter = document.getElementById('date-filter').value;
-        const today = new Date().toISOString().split('T')[0];
-        return `soulhub-report-${filter}-${today}.${ext}`;
+      const filter = document.getElementById('date-filter').value;
+      const today = new Date().toISOString().split('T')[0];
+      return `soulhub-report-${filter}-${today}.${ext}`;
     }
 
-    // 1. CSV EXPORT
     function exportCSV() {
-        if (currentReportData.length === 0) return alert("No data to export.");
+      if (currentReportData.length === 0) return alert("No data to export.");
 
-        const rows = [
-            ['SoulHub - Sales Report'],
-            [`Period: ${getFilterLabel()}`],
-            [`Generated: ${new Date().toLocaleString('en-KE')}`],
-            [`Generated by: ${window.currentUserName}`],
-            [],
-            ['Date', 'Time', 'Receipt #', 'Items Sold', 'Revenue (KSh)', 'Cost (KSh)', 'Profit (KSh)']
-        ];
+      const rows = [
+        ['SoulHub - Sales Report'],
+        [`Period: ${getFilterLabel()}`],
+        [`Generated: ${new Date().toLocaleString('en-KE')}`],
+        [`Generated by: ${window.currentUserName}`],
+        [],
+        ['Date', 'Time', 'Receipt #', 'Items Sold', 'Revenue (KSh)', 'Cost (KSh)', 'Profit (KSh)']
+      ];
 
-        currentReportData.forEach(d => {
-            rows.push([d.Date, d.Time, d.Receipt, d.Items, d.Revenue.toFixed(2), d.Cost.toFixed(2), d.Profit.toFixed(2)]);
-        });
+      currentReportData.forEach(d => {
+        rows.push([d.Date, d.Time, d.Receipt, d.Items, d.Revenue.toFixed(2), d.Cost.toFixed(2), d.Profit.toFixed(2)]);
+      });
 
-        rows.push([]);
-        rows.push(['', '', '', 'GRAND TOTAL', grandTotals.revenue.toFixed(2), grandTotals.cost.toFixed(2), grandTotals.profit.toFixed(2)]);
-        rows.push(['', '', '', 'Total Items', grandTotals.items]);
+      rows.push([]);
+      rows.push(['', '', '', 'GRAND TOTAL', grandTotals.revenue.toFixed(2), grandTotals.cost.toFixed(2), grandTotals.profit.toFixed(2)]);
+      rows.push(['', '', '', 'Total Items', grandTotals.items]);
 
-        const csv = rows.map(r => r.map(c => {
-            const str = String(c ?? '');
-            return (str.includes(',') || str.includes('"') || str.includes('\n')) ? `"${str.replace(/"/g, '""')}"` : str;
-        }).join(',')).join('\r\n');
+      const csv = rows.map(r => r.map(c => {
+        const str = String(c ?? '');
+        return (str.includes(',') || str.includes('"') || str.includes('\n')) ? `"${str.replace(/"/g, '""')}"` : str;
+      }).join(',')).join('\r\n');
 
-        const blob = new Blob(['\ufeff' + csv], { type: 'text/csv;charset=utf-8;' });
-        const link = document.createElement('a');
-        link.href = URL.createObjectURL(blob);
-        link.download = getFilename('csv');
-        link.click();
-        URL.revokeObjectURL(link.href);
+      const blob = new Blob(['\ufeff' + csv], { type: 'text/csv;charset=utf-8;' });
+      const link = document.createElement('a');
+      link.href = URL.createObjectURL(blob);
+      link.download = getFilename('csv');
+      link.click();
+      URL.revokeObjectURL(link.href);
     }
 
-    // 2. EXCEL EXPORT (.xlsx)
     function exportExcel() {
-        if (currentReportData.length === 0) return alert("No data to export.");
+      if (currentReportData.length === 0) return alert("No data to export.");
 
-        // Prepare data for SheetJS
-        const excelData = currentReportData.map(d => ({
-            "Date": d.Date,
-            "Time": d.Time,
-            "Receipt #": d.Receipt,
-            "Items Sold": d.Items, // Wide column will fix the truncation issue
-            "Revenue (KSh)": d.Revenue,
-            "Cost (KSh)": d.Cost,
-            "Profit (KSh)": d.Profit
-        }));
+      const excelData = currentReportData.map(d => ({
+        "Date": d.Date,
+        "Time": d.Time,
+        "Receipt #": d.Receipt,
+        "Items Sold": d.Items,
+        "Revenue (KSh)": d.Revenue,
+        "Cost (KSh)": d.Cost,
+        "Profit (KSh)": d.Profit
+      }));
 
-        // Add totals row
-        excelData.push({
-            "Date": "",
-            "Time": "",
-            "Receipt #": "GRAND TOTAL",
-            "Items Sold": `Total Items: ${grandTotals.items}`,
-            "Revenue (KSh)": grandTotals.revenue,
-            "Cost (KSh)": grandTotals.cost,
-            "Profit (KSh)": grandTotals.profit
-        });
+      excelData.push({
+        "Date": "", "Time": "",
+        "Receipt #": "GRAND TOTAL",
+        "Items Sold": `Total Items: ${grandTotals.items}`,
+        "Revenue (KSh)": grandTotals.revenue,
+        "Cost (KSh)": grandTotals.cost,
+        "Profit (KSh)": grandTotals.profit
+      });
 
-        const ws = XLSX.utils.json_to_sheet(excelData);
-        
-        // Auto-size columns
-        ws['!cols'] = [
-            {wch: 12}, // Date
-            {wch: 10}, // Time
-            {wch: 15}, // Receipt
-            {wch: 50}, // Items (Make this very wide!)
-            {wch: 15}, // Revenue
-            {wch: 15}, // Cost
-            {wch: 15}  // Profit
-        ];
+      const ws = XLSX.utils.json_to_sheet(excelData);
+      ws['!cols'] = [
+        {wch: 12}, {wch: 10}, {wch: 15}, {wch: 50},
+        {wch: 15}, {wch: 15}, {wch: 15}
+      ];
 
-        const wb = XLSX.utils.book_new();
-        XLSX.utils.book_append_sheet(wb, ws, "Sales Report");
-        XLSX.writeFile(wb, getFilename('xlsx'));
+      const wb = XLSX.utils.book_new();
+      XLSX.utils.book_append_sheet(wb, ws, "Sales Report");
+      XLSX.writeFile(wb, getFilename('xlsx'));
     }
 
-    // 3. PDF EXPORT
     function exportPDF() {
-        if (currentReportData.length === 0) return alert("No data to export.");
+      if (currentReportData.length === 0) return alert("No data to export.");
 
-        const { jsPDF } = window.jspdf;
-        const doc = new jsPDF();
+      const { jsPDF } = window.jspdf;
+      const doc = new jsPDF();
 
-        // Header
-        doc.setFont("helvetica", "bold");
-        doc.setFontSize(22);
-        doc.text("SoulHub", 14, 22);
-        
-        doc.setFont("helvetica", "normal");
-        doc.setFontSize(10);
-        doc.text(`Financial Sales Report`, 14, 30);
-        doc.text(`Period: ${getFilterLabel()}`, 14, 35);
-        doc.text(`Generated: ${new Date().toLocaleString('en-KE')} by ${window.currentUserName}`, 14, 40);
+      doc.setFont("helvetica", "bold");
+      doc.setFontSize(22);
+      doc.text("SoulHub", 14, 22);
 
-        // Table Data
-        const tableColumn = ["Date", "Time", "Receipt", "Items Sold", "Revenue", "Cost", "Profit"];
-        const tableRows = currentReportData.map(d => [
-            d.Date, 
-            d.Time, 
-            d.Receipt, 
-            d.Items, 
-            `KSh ${d.Revenue.toLocaleString()}`, 
-            `KSh ${d.Cost.toLocaleString()}`, 
-            `KSh ${d.Profit.toLocaleString()}`
-        ]);
+      doc.setFont("helvetica", "normal");
+      doc.setFontSize(10);
+      doc.text(`Financial Sales Report`, 14, 30);
+      doc.text(`Period: ${getFilterLabel()}`, 14, 35);
+      doc.text(`Generated: ${new Date().toLocaleString('en-KE')} by ${window.currentUserName}`, 14, 40);
 
-        // Generate Table
-        doc.autoTable({
-            head: [tableColumn],
-            body: tableRows,
-            startY: 45,
-            styles: { fontSize: 8, cellPadding: 2 },
-            columnStyles: {
-                3: { cellWidth: 60 } // Force the Items column to be wide in PDF
-            },
-            headStyles: { fillColor: [209, 178, 124], textColor: [17, 17, 17] }, // Gold header
-        });
+      const tableColumn = ["Date", "Time", "Receipt", "Items Sold", "Revenue", "Cost", "Profit"];
+      const tableRows = currentReportData.map(d => [
+        d.Date, d.Time, d.Receipt, d.Items,
+        `KSh ${d.Revenue.toLocaleString()}`,
+        `KSh ${d.Cost.toLocaleString()}`,
+        `KSh ${d.Profit.toLocaleString()}`
+      ]);
 
-        // Add Totals at the bottom
-        let finalY = doc.lastAutoTable.finalY + 10;
-        doc.setFontSize(11);
-        doc.setFont("helvetica", "bold");
-        doc.text(`Grand Total Revenue: KSh ${grandTotals.revenue.toLocaleString()}`, 14, finalY);
-        doc.text(`Grand Total Profit: KSh ${grandTotals.profit.toLocaleString()}`, 14, finalY + 7);
-        doc.text(`Total Items Sold: ${grandTotals.items}`, 14, finalY + 14);
+      doc.autoTable({
+        head: [tableColumn],
+        body: tableRows,
+        startY: 45,
+        styles: { fontSize: 8, cellPadding: 2 },
+        columnStyles: { 3: { cellWidth: 60 } },
+        headStyles: { fillColor: [209, 178, 124], textColor: [17, 17, 17] },
+      });
 
-        doc.save(getFilename('pdf'));
+      const finalY = doc.lastAutoTable.finalY + 10;
+      doc.setFontSize(11);
+      doc.setFont("helvetica", "bold");
+      doc.text(`Grand Total Revenue: KSh ${grandTotals.revenue.toLocaleString()}`, 14, finalY);
+      doc.text(`Grand Total Profit: KSh ${grandTotals.profit.toLocaleString()}`, 14, finalY + 7);
+      doc.text(`Total Items Sold: ${grandTotals.items}`, 14, finalY + 14);
+
+      doc.save(getFilename('pdf'));
     }
   </script>
 </body>
-                                                                         </html>
+</html>
