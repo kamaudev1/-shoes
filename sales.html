@@ -253,311 +253,425 @@
 
   <!-- PAGE SPECIFIC LOGIC -->
   <script>
+    // ============================================================
+    //  STATE
+    // ============================================================
     let allProducts = [];
     let cart = [];
     let selectedProduct = null;
     let shopConfig = null;
 
-    // Initialize the POS
+    const SIZES = [38, 39, 40, 41, 42];
+
+    // ============================================================
+    //  SMALL HELPERS
+    // ============================================================
+    function fmtKES(n) {
+      return new Intl.NumberFormat('en-KE', { style: 'currency', currency: 'KES' }).format(n);
+    }
+
+    function logErr(context, err) {
+      console.error(`[POS ERROR] ${context}:`, err);
+    }
+
+    function alertErr(context, err) {
+      logErr(context, err);
+      alert(`${context}\n\n${err?.message || err}`);
+    }
+
+    // ============================================================
+    //  INIT
+    // ============================================================
     window.addEventListener('load', async () => {
-        await fetchShopSettings();
-        await loadPOSProducts();
+      await fetchShopSettings();
+      await loadPOSProducts();
 
-        // Search functionality
-        document.getElementById('pos-search').addEventListener('input', (e) => {
-            const term = e.target.value.toLowerCase();
-            const filtered = allProducts.filter(p =>
-                p.name.toLowerCase().includes(term) ||
-                (p.brand && p.brand.toLowerCase().includes(term))
-            );
-            renderPOSGrid(filtered);
-        });
+      document.getElementById('pos-search').addEventListener('input', (e) => {
+        const term = e.target.value.toLowerCase();
+        const filtered = allProducts.filter(p =>
+          (p.name || '').toLowerCase().includes(term) ||
+          (p.brand || '').toLowerCase().includes(term)
+        );
+        renderPOSGrid(filtered);
+      });
 
-        // Checkout button
-        document.getElementById('checkout-btn').addEventListener('click', processCheckout);
+      document.getElementById('checkout-btn').addEventListener('click', processCheckout);
     });
 
-    // Fetch Settings for Receipt
+    // ============================================================
+    //  FETCH SHOP SETTINGS
+    // ============================================================
     async function fetchShopSettings() {
+      try {
         const { data, error } = await supabaseClient
-            .from('shop_settings')
-            .select('*')
-            .eq('id', 1)
-            .single();
+          .from('shop_settings')
+          .select('*')
+          .eq('id', 1)
+          .single();
 
-        if (!error && data) {
-            shopConfig = data;
+        if (error) {
+          // Non-fatal: fall back to defaults on receipt
+          logErr('fetchShopSettings', error);
+          return;
         }
+        shopConfig = data;
+      } catch (err) {
+        logErr('fetchShopSettings', err);
+      }
     }
 
-    // Fetch Products
+    // ============================================================
+    //  FETCH PRODUCTS
+    // ============================================================
     async function loadPOSProducts() {
+      try {
         const { data, error } = await supabaseClient
-            .from('products')
-            .select('*')
-            .order('name', { ascending: true });
+          .from('products')
+          .select('*')
+          .order('name', { ascending: true });
 
-        if (!error) {
-            allProducts = data;
-            renderPOSGrid(allProducts);
-        }
+        if (error) throw error;
+
+        allProducts = data || [];
+        renderPOSGrid(allProducts);
+      } catch (err) {
+        logErr('loadPOSProducts', err);
+        document.getElementById('pos-grid').innerHTML =
+          `<p style="color: #c0392b;">Failed to load products. ${err.message || ''}</p>`;
+      }
     }
 
-    // Helper: total stock across all sizes
+    // ============================================================
+    //  STOCK HELPERS
+    // ============================================================
     function totalStock(p) {
-        return [38, 39, 40, 41, 42].reduce((sum, s) => sum + (p[`size_${s}`] || 0), 0);
+      return SIZES.reduce((sum, s) => sum + (Number(p[`size_${s}`]) || 0), 0);
     }
 
-    // Render Product Grid
+    function sizeStock(p, size) {
+      return Number(p[`size_${size}`]) || 0;
+    }
+
+    // ============================================================
+    //  RENDER PRODUCT GRID
+    // ============================================================
     function renderPOSGrid(products) {
-        const grid = document.getElementById('pos-grid');
-        grid.innerHTML = '';
+      const grid = document.getElementById('pos-grid');
+      grid.innerHTML = '';
 
-        if (products.length === 0) {
-            grid.innerHTML = `<p style="color: var(--muted);">No products found.</p>`;
-            return;
-        }
+      if (!products.length) {
+        grid.innerHTML = `<p style="color: var(--muted);">No products found.</p>`;
+        return;
+      }
 
-        products.forEach(p => {
-            const priceStr = new Intl.NumberFormat('en-KE', { style: 'currency', currency: 'KES' }).format(p.price);
-            const stock = totalStock(p);
-            const oos = stock <= 0;
+      products.forEach(p => {
+        const priceStr = fmtKES(p.price);
+        const stock = totalStock(p);
+        const oos = stock <= 0;
 
-            grid.innerHTML += `
-                <div class="pos-card ${oos ? 'out-of-stock' : ''}" onclick="${oos ? '' : `openSizeModal('${p.id}')`}">
-                  <img src="${p.image_url || 'https://via.placeholder.com/300x200?text=No+Image'}" alt="${p.name}">
-                  ${oos ? '<span class="oos-badge">OUT</span>' : ''}
-                  <div class="pos-card-info">
-                    <h4>${p.name}</h4>
-                    <p>${priceStr}</p>
-                  </div>
-                </div>
-            `;
-        });
-    }
-
-    // Open Size Modal
-    window.openSizeModal = function(productId) {
-        selectedProduct = allProducts.find(p => p.id === productId);
-        if (!selectedProduct) return;
-
-        document.getElementById('modal-shoe-name').textContent = selectedProduct.name;
-        document.getElementById('modal-shoe-price').textContent = new Intl.NumberFormat('en-KE', { style: 'currency', currency: 'KES' }).format(selectedProduct.price);
-
-        const sizeSelector = document.getElementById('size-selector');
-        sizeSelector.innerHTML = '';
-
-        const sizes = [38, 39, 40, 41, 42];
-        sizes.forEach(size => {
-            const qty = selectedProduct[`size_${size}`] || 0;
-            const btn = document.createElement('button');
-            btn.className = 'size-btn';
-            btn.textContent = `Size ${size} (${qty} left)`;
-            btn.disabled = qty <= 0;
-            btn.onclick = () => addToCart(selectedProduct, size);
-            sizeSelector.appendChild(btn);
-        });
-
-        document.getElementById('size-modal').classList.add('active');
-    };
-
-    window.closeSizeModal = () => document.getElementById('size-modal').classList.remove('active');
-
-    // Add to Cart — with stock guard
-    function addToCart(product, size) {
-        const availableQty = product[`size_${size}`] || 0;
-
-        const existingItem = cart.find(item => item.product.id === product.id && item.size === size);
-        const inCartQty = existingItem ? existingItem.quantity : 0;
-
-        if (availableQty <= 0) {
-            alert(`${product.name} (Size ${size}) is out of stock.`);
-            return;
-        }
-
-        if (inCartQty + 1 > availableQty) {
-            alert(`Only ${availableQty} left in stock for ${product.name} (Size ${size}).`);
-            return;
-        }
-
-        if (existingItem) {
-            existingItem.quantity += 1;
-        } else {
-            cart.push({ product: product, size: size, quantity: 1 });
-        }
-
-        closeSizeModal();
-        renderCart();
-    }
-
-    // Render Cart
-    function renderCart() {
-        const cartContainer = document.getElementById('cart-items');
-        const totalEl = document.getElementById('cart-total');
-        const checkoutBtn = document.getElementById('checkout-btn');
-
-        if (cart.length === 0) {
-            cartContainer.innerHTML = `<p style="color: var(--muted); font-size: 14px; text-align: center; margin-top: 20px;">Cart is empty</p>`;
-            totalEl.textContent = "KSh 0.00";
-            checkoutBtn.disabled = true;
-            return;
-        }
-
-        let total = 0;
-        cartContainer.innerHTML = '';
-
-        cart.forEach((item, index) => {
-            const itemTotal = item.product.price * item.quantity;
-            total += itemTotal;
-
-            cartContainer.innerHTML += `
-                <div class="cart-item">
-                  <div class="cart-item-info">
-                    <h5>${item.product.name}</h5>
-                    <span>Size ${item.size} x ${item.quantity}</span>
-                  </div>
-                  <div style="display: flex; align-items: center; gap: 10px;">
-                    <div class="cart-item-price">${new Intl.NumberFormat('en-KE', { style: 'currency', currency: 'KES' }).format(itemTotal)}</div>
-                    <button class="remove-btn" onclick="removeFromCart(${index})">&times;</button>
-                  </div>
-                </div>
-            `;
-        });
-
-        totalEl.textContent = new Intl.NumberFormat('en-KE', { style: 'currency', currency: 'KES' }).format(total);
-        checkoutBtn.disabled = false;
-    }
-
-    // Remove from Cart
-    window.removeFromCart = function(index) {
-        cart.splice(index, 1);
-        renderCart();
-    };
-
-    // Process Checkout
-    async function processCheckout() {
-        const checkoutBtn = document.getElementById('checkout-btn');
-
-        // --- STOCK VALIDATION BEFORE SALE ---
-        for (const item of cart) {
-            const availableQty = item.product[`size_${item.size}`] || 0;
-            if (availableQty <= 0) {
-                alert(`${item.product.name} (Size ${item.size}) is out of stock.`);
-                return;
-            }
-            if (item.quantity > availableQty) {
-                alert(`Cannot sell ${item.quantity}x ${item.product.name} (Size ${item.size}). Only ${availableQty} left in stock.`);
-                return;
-            }
-        }
-        // ------------------------------------
-
-        checkoutBtn.textContent = "Processing...";
-        checkoutBtn.disabled = true;
-
-        try {
-            const total = cart.reduce((sum, item) => sum + (item.product.price * item.quantity), 0);
-            const receiptNumber = `SH-${Date.now().toString().slice(-6)}`;
-
-            const itemsData = cart.map(item => ({
-                id: item.product.id,
-                name: item.product.name,
-                size: item.size,
-                quantity: item.quantity,
-                price: item.product.price,
-                cost_price: item.product.cost_price || 0
-            }));
-
-            const { data: { session } } = await supabaseClient.auth.getSession();
-
-            const { error: saleError } = await supabaseClient.from('sales').insert([{
-                receipt_number: receiptNumber,
-                total_amount: total,
-                items: itemsData,
-                sold_by: session.user.id
-            }]);
-
-            if (saleError) throw saleError;
-
-            // Update Inventory Stock — never below zero
-            for (const item of cart) {
-                const currentQty = item.product[`size_${item.size}`] || 0;
-                const newQty = Math.max(0, currentQty - item.quantity);
-
-                await supabaseClient
-                    .from('products')
-                    .update({ [`size_${item.size}`]: newQty })
-                    .eq('id', item.product.id);
-            }
-
-            // Show Receipt
-            showReceipt(receiptNumber, total, itemsData);
-
-            // Reset cart + refresh products
-            cart = [];
-            renderCart();
-            await loadPOSProducts();
-
-        } catch (error) {
-            alert("Checkout failed: " + error.message);
-        } finally {
-            checkoutBtn.textContent = "Checkout";
-            checkoutBtn.disabled = cart.length === 0;
-        }
-    }
-
-    // Show Receipt
-    function showReceipt(receiptNo, total, items) {
-        const date = new Date().toLocaleString();
-        let itemsHtml = '';
-
-        let vatHtml = '';
-        if (shopConfig && shopConfig.vat_rate > 0) {
-            const vatAmount = total - (total / (1 + (shopConfig.vat_rate / 100)));
-            vatHtml = `<p style="font-size: 12px; text-align: right; color: #555;">VAT (${shopConfig.vat_rate}%): KSh ${vatAmount.toFixed(2)}</p>`;
-        }
-
-        items.forEach(i => {
-            itemsHtml += `
-                <div class="receipt-item">
-                    <span>${i.quantity}x ${i.name} (Sz ${i.size})</span>
-                    <span>KSh ${(i.price * i.quantity).toLocaleString()}</span>
-                </div>
-            `;
-        });
-
-        const shopName = shopConfig?.shop_name || "SoulHub";
-        const shopAddress = shopConfig?.address || "Nairobi, Kenya";
-        const shopPhone = shopConfig?.phone || "+254 700 000 000";
-        const shopEmail = shopConfig?.email || "hello@soulhub.co.ke";
-        const footer = shopConfig?.receipt_footer || "Thank you for shopping with us!";
-
-        document.getElementById('receipt-content').innerHTML = `
-            <h2>${shopName}</h2>
-            <p style="text-align: center; font-size: 12px;">${shopAddress}</p>
-            <p style="text-align: center; font-size: 12px;">Tel: ${shopPhone} | ${shopEmail}</p>
-            <div class="receipt-line"></div>
-            <p>Receipt: ${receiptNo}</p>
-            <p>Date: ${date}</p>
-            <div class="receipt-line"></div>
-            ${itemsHtml}
-            <div class="receipt-line"></div>
-            ${vatHtml}
-            <p style="font-size: 18px; font-weight: bold; display: flex; justify-content: space-between; margin-top: 5px;">
-                <span>TOTAL:</span>
-                <span>KSh ${total.toLocaleString()}</span>
-            </p>
-            <div class="receipt-line"></div>
-            <p style="text-align: center; font-size: 12px; font-style: italic;">${footer}</p>
+        grid.innerHTML += `
+          <div class="pos-card ${oos ? 'out-of-stock' : ''}"
+               onclick="${oos ? '' : `openSizeModal('${p.id}')`}">
+            <img src="${p.image_url || 'https://via.placeholder.com/300x200?text=No+Image'}" alt="${p.name}">
+            ${oos ? '<span class="oos-badge">OUT</span>' : ''}
+            <div class="pos-card-info">
+              <h4>${p.name}</h4>
+              <p>${priceStr}</p>
+            </div>
+          </div>
         `;
-
-        document.getElementById('receipt-modal').classList.add('active');
+      });
     }
 
-    // Close Receipt Modal & refresh page after sale
+    // ============================================================
+    //  SIZE MODAL
+    // ============================================================
+    window.openSizeModal = function(productId) {
+      selectedProduct = allProducts.find(p => p.id === productId);
+      if (!selectedProduct) return;
+
+      document.getElementById('modal-shoe-name').textContent = selectedProduct.name;
+      document.getElementById('modal-shoe-price').textContent = fmtKES(selectedProduct.price);
+
+      const sizeSelector = document.getElementById('size-selector');
+      sizeSelector.innerHTML = '';
+
+      SIZES.forEach(size => {
+        const qty = sizeStock(selectedProduct, size);
+        const btn = document.createElement('button');
+        btn.className = 'size-btn';
+        btn.textContent = `Size ${size} (${qty} left)`;
+        btn.disabled = qty <= 0;
+        btn.onclick = () => addToCart(selectedProduct, size);
+        sizeSelector.appendChild(btn);
+      });
+
+      document.getElementById('size-modal').classList.add('active');
+    };
+
+    window.closeSizeModal = () =>
+      document.getElementById('size-modal').classList.remove('active');
+
+    // ============================================================
+    //  ADD TO CART (with stock guard)
+    // ============================================================
+    function addToCart(product, size) {
+      const availableQty = sizeStock(product, size);
+
+      if (availableQty <= 0) {
+        alert(`${product.name} (Size ${size}) is out of stock.`);
+        return;
+      }
+
+      const existingItem = cart.find(
+        item => item.product.id === product.id && item.size === size
+      );
+      const inCartQty = existingItem ? existingItem.quantity : 0;
+
+      if (inCartQty + 1 > availableQty) {
+        alert(`Only ${availableQty} left in stock for ${product.name} (Size ${size}).`);
+        return;
+      }
+
+      if (existingItem) {
+        existingItem.quantity += 1;
+      } else {
+        cart.push({ product, size, quantity: 1 });
+      }
+
+      closeSizeModal();
+      renderCart();
+    }
+
+    // ============================================================
+    //  RENDER CART
+    // ============================================================
+    function renderCart() {
+      const cartContainer = document.getElementById('cart-items');
+      const totalEl = document.getElementById('cart-total');
+      const checkoutBtn = document.getElementById('checkout-btn');
+
+      if (cart.length === 0) {
+        cartContainer.innerHTML = `<p style="color: var(--muted); font-size: 14px; text-align: center; margin-top: 20px;">Cart is empty</p>`;
+        totalEl.textContent = 'KSh 0.00';
+        checkoutBtn.disabled = true;
+        return;
+      }
+
+      let total = 0;
+      cartContainer.innerHTML = '';
+
+      cart.forEach((item, index) => {
+        const itemTotal = item.product.price * item.quantity;
+        total += itemTotal;
+
+        cartContainer.innerHTML += `
+          <div class="cart-item">
+            <div class="cart-item-info">
+              <h5>${item.product.name}</h5>
+              <span>Size ${item.size} x ${item.quantity}</span>
+            </div>
+            <div style="display: flex; align-items: center; gap: 10px;">
+              <div class="cart-item-price">${fmtKES(itemTotal)}</div>
+              <button class="remove-btn" onclick="removeFromCart(${index})">&times;</button>
+            </div>
+          </div>
+        `;
+      });
+
+      totalEl.textContent = fmtKES(total);
+      checkoutBtn.disabled = false;
+    }
+
+    window.removeFromCart = function(index) {
+      cart.splice(index, 1);
+      renderCart();
+    };
+
+    // ============================================================
+    //  PROCESS CHECKOUT
+    // ============================================================
+    async function processCheckout() {
+      const checkoutBtn = document.getElementById('checkout-btn');
+
+      if (cart.length === 0) {
+        alert('Cart is empty.');
+        return;
+      }
+
+      checkoutBtn.textContent = 'Processing...';
+      checkoutBtn.disabled = true;
+
+      try {
+        // ---------------------------------------------------------
+        // 1. RE-FETCH FRESH STOCK FROM DB (guards against stale UI)
+        // ---------------------------------------------------------
+        const productIds = [...new Set(cart.map(i => i.product.id))];
+        const { data: freshProducts, error: freshErr } = await supabaseClient
+          .from('products')
+          .select('*')
+          .in('id', productIds);
+
+        if (freshErr) throw new Error(`Could not verify stock: ${freshErr.message}`);
+
+        const freshMap = new Map(freshProducts.map(p => [p.id, p]));
+
+        for (const item of cart) {
+          const fresh = freshMap.get(item.product.id);
+          if (!fresh) {
+            throw new Error(`Product "${item.product.name}" no longer exists.`);
+          }
+          const avail = Number(fresh[`size_${item.size}`]) || 0;
+          if (avail <= 0) {
+            throw new Error(`${item.product.name} (Size ${item.size}) is out of stock.`);
+          }
+          if (item.quantity > avail) {
+            throw new Error(
+              `Cannot sell ${item.quantity}x ${item.product.name} (Size ${item.size}). Only ${avail} left.`
+            );
+          }
+        }
+
+        // ---------------------------------------------------------
+        // 2. BUILD SALE PAYLOAD
+        // ---------------------------------------------------------
+        const total = cart.reduce(
+          (sum, item) => sum + item.product.price * item.quantity,
+          0
+        );
+        const receiptNumber = `SH-${Date.now().toString().slice(-6)}`;
+
+        const itemsData = cart.map(item => ({
+          id: item.product.id,
+          name: item.product.name,
+          size: item.size,
+          quantity: item.quantity,
+          price: item.product.price,
+          cost_price: item.product.cost_price || 0
+        }));
+
+        // ---------------------------------------------------------
+        // 3. GET SESSION
+        // ---------------------------------------------------------
+        const { data: { session }, error: sessionErr } =
+          await supabaseClient.auth.getSession();
+
+        if (sessionErr) throw new Error(`Auth error: ${sessionErr.message}`);
+        if (!session?.user) throw new Error('You are not logged in. Please log in again.');
+
+        // ---------------------------------------------------------
+        // 4. INSERT SALE
+        // ---------------------------------------------------------
+        const { data: saleData, error: saleError } = await supabaseClient
+          .from('sales')
+          .insert([{
+            receipt_number: receiptNumber,
+            total_amount: total,
+            items: itemsData,
+            sold_by: session.user.id
+          }])
+          .select()
+          .single();
+
+        if (saleError) throw new Error(`Sale insert failed: ${saleError.message}`);
+
+        // ---------------------------------------------------------
+        // 5. UPDATE STOCK (per size) — with error checks
+        // ---------------------------------------------------------
+        for (const item of cart) {
+          const fresh = freshMap.get(item.product.id);
+          const currentQty = Number(fresh[`size_${item.size}`]) || 0;
+          const newQty = Math.max(0, currentQty - item.quantity);
+
+          const { error: stockErr } = await supabaseClient
+            .from('products')
+            .update({ [`size_${item.size}`]: newQty })
+            .eq('id', item.product.id);
+
+          if (stockErr) {
+            throw new Error(
+              `Stock update failed for ${item.product.name} (Size ${item.size}): ${stockErr.message}. ` +
+              `Sale ${receiptNumber} was recorded — please adjust stock manually.`
+            );
+          }
+
+          // Update local state immediately
+          const localProduct = allProducts.find(p => p.id === item.product.id);
+          if (localProduct) {
+            localProduct[`size_${item.size}`] = newQty;
+          }
+        }
+
+        // ---------------------------------------------------------
+        // 6. SHOW RECEIPT + RESET UI
+        // ---------------------------------------------------------
+        showReceipt(receiptNumber, total, itemsData);
+
+        cart = [];
+        renderCart();
+        renderPOSGrid(allProducts);
+
+      } catch (err) {
+        alertErr('Checkout failed', err);
+      } finally {
+        checkoutBtn.textContent = 'Checkout';
+        checkoutBtn.disabled = cart.length === 0;
+      }
+    }
+
+    // ============================================================
+    //  RECEIPT
+    // ============================================================
+    function showReceipt(receiptNo, total, items) {
+      const date = new Date().toLocaleString();
+      let itemsHtml = '';
+
+      let vatHtml = '';
+      if (shopConfig && shopConfig.vat_rate > 0) {
+        const vatAmount = total - (total / (1 + (shopConfig.vat_rate / 100)));
+        vatHtml = `<p style="font-size: 12px; text-align: right; color: #555;">VAT (${shopConfig.vat_rate}%): KSh ${vatAmount.toFixed(2)}</p>`;
+      }
+
+      items.forEach(i => {
+        itemsHtml += `
+          <div class="receipt-item">
+            <span>${i.quantity}x ${i.name} (Sz ${i.size})</span>
+            <span>KSh ${(i.price * i.quantity).toLocaleString()}</span>
+          </div>
+        `;
+      });
+
+      const shopName    = shopConfig?.shop_name || 'SoulHub';
+      const shopAddress = shopConfig?.address || 'Nairobi, Kenya';
+      const shopPhone   = shopConfig?.phone || '+254 700 000 000';
+      const shopEmail   = shopConfig?.email || 'hello@soulhub.co.ke';
+      const footer      = shopConfig?.receipt_footer || 'Thank you for shopping with us!';
+
+      document.getElementById('receipt-content').innerHTML = `
+        <h2>${shopName}</h2>
+        <p style="text-align: center; font-size: 12px;">${shopAddress}</p>
+        <p style="text-align: center; font-size: 12px;">Tel: ${shopPhone} | ${shopEmail}</p>
+        <div class="receipt-line"></div>
+        <p>Receipt: ${receiptNo}</p>
+        <p>Date: ${date}</p>
+        <div class="receipt-line"></div>
+        ${itemsHtml}
+        <div class="receipt-line"></div>
+        ${vatHtml}
+        <p style="font-size: 18px; font-weight: bold; display: flex; justify-content: space-between; margin-top: 5px;">
+          <span>TOTAL:</span>
+          <span>KSh ${total.toLocaleString()}</span>
+        </p>
+        <div class="receipt-line"></div>
+        <p style="text-align: center; font-size: 12px; font-style: italic;">${footer}</p>
+      `;
+
+      document.getElementById('receipt-modal').classList.add('active');
+    }
+
     window.closeReceiptModal = () => {
-        document.getElementById('receipt-modal').classList.remove('active');
-        location.reload();
+      document.getElementById('receipt-modal').classList.remove('active');
+      location.reload();
     };
   </script>
 </body>
