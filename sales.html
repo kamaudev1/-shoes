@@ -45,8 +45,6 @@
         <svg viewBox="0 0 24 24"><rect x="1" y="3" width="15" height="13"></rect><polygon points="16 8 20 8 23 11 23 16 16 16 16 8"></polygon><circle cx="5.5" cy="18.5" r="2.5"></circle><circle cx="18.5" cy="18.5" r="2.5"></circle></svg>
         Suppliers
       </a>
-      
-      <!-- Owner only links -->
       <a href="staff.html" class="nav-item owner-only" style="display:none;">
         <svg viewBox="0 0 24 24"><path d="M12 2L2 7l10 5 10-5-10-5z"></path><path d="M2 17l10 5 10-5"></path><path d="M2 12l10 5 10-5"></path></svg>
         Staff
@@ -69,8 +67,6 @@
     </header>
 
     <div class="pos-layout">
-      
-      <!-- LEFT: Product Grid -->
       <div class="pos-products">
         <input type="text" id="pos-search" class="pos-search" placeholder="Search shoes by name or brand...">
         <div class="pos-grid" id="pos-grid">
@@ -78,7 +74,6 @@
         </div>
       </div>
 
-      <!-- RIGHT: Shopping Cart -->
       <div class="pos-cart">
         <div class="cart-header">Current Order</div>
         <div class="cart-items" id="cart-items">
@@ -92,7 +87,6 @@
           <button class="btn-gold" id="checkout-btn" style="width: 100%; padding: 15px; font-size: 18px;" disabled>Checkout</button>
         </div>
       </div>
-
     </div>
   </main>
 
@@ -116,62 +110,54 @@
     </div>
   </div>
 
-  <!-- LOAD SHARED APP.JS FIRST -->
   <script src="app.js"></script>
-  
-  <!-- PAGE SPECIFIC LOGIC -->
+
   <script>
     let allProducts = [];
     let cart = [];
     let selectedProduct = null;
     let shopConfig = null;
+    let isCheckingOut = false;
 
-    // Initialize the POS
     window.addEventListener('load', async () => {
         await fetchShopSettings();
         await loadPOSProducts();
-        
-        // Search functionality
+
         document.getElementById('pos-search').addEventListener('input', (e) => {
             const term = e.target.value.toLowerCase();
-            const filtered = allProducts.filter(p => 
-                p.name.toLowerCase().includes(term) || 
+            const filtered = allProducts.filter(p =>
+                p.name.toLowerCase().includes(term) ||
                 (p.brand && p.brand.toLowerCase().includes(term))
             );
             renderPOSGrid(filtered);
         });
 
-        // Checkout button
         document.getElementById('checkout-btn').addEventListener('click', processCheckout);
     });
 
-    // Fetch Settings for Receipt
     async function fetchShopSettings() {
         const { data, error } = await supabaseClient
             .from('shop_settings')
             .select('*')
             .eq('id', 1)
             .single();
-            
-        if (!error && data) {
-            shopConfig = data;
-        }
+        if (!error && data) shopConfig = data;
     }
 
-    // Fetch Products
     async function loadPOSProducts() {
         const { data, error } = await supabaseClient
             .from('products')
             .select('*')
             .order('name', { ascending: true });
 
-        if (!error) {
-            allProducts = data;
-            renderPOSGrid(allProducts);
+        if (error) {
+            console.error('Failed to load products:', error);
+            return;
         }
+        allProducts = data;
+        renderPOSGrid(allProducts);
     }
 
-    // Render Product Grid
     function renderPOSGrid(products) {
         const grid = document.getElementById('pos-grid');
         grid.innerHTML = '';
@@ -183,19 +169,25 @@
 
         products.forEach(p => {
             const priceStr = new Intl.NumberFormat('en-KE', { style: 'currency', currency: 'KES' }).format(p.price);
+            // Disable the whole card if every size is out of stock
+            const sizes = [38, 39, 40, 41, 42];
+            const totalStock = sizes.reduce((sum, s) => sum + (Number(p[`size_${s}`]) || 0), 0);
+            const soldOut = totalStock <= 0;
+
             grid.innerHTML += `
-                <div class="pos-card" onclick="openSizeModal('${p.id}')">
+                <div class="pos-card ${soldOut ? 'sold-out' : ''}"
+                     onclick="${soldOut ? '' : `openSizeModal('${p.id}')`}"
+                     style="${soldOut ? 'opacity:0.45; pointer-events:none; cursor:not-allowed;' : ''}">
                   <img src="${p.image_url || 'https://via.placeholder.com/300x200?text=No+Image'}" alt="${p.name}">
                   <div class="pos-card-info">
                     <h4>${p.name}</h4>
-                    <p>${priceStr}</p>
+                    <p>${soldOut ? 'Sold Out' : priceStr}</p>
                   </div>
                 </div>
             `;
         });
     }
 
-    // Open Size Modal
     window.openSizeModal = function(productId) {
         selectedProduct = allProducts.find(p => p.id === productId);
         if (!selectedProduct) return;
@@ -205,38 +197,58 @@
 
         const sizeSelector = document.getElementById('size-selector');
         sizeSelector.innerHTML = '';
-        
+
         const sizes = [38, 39, 40, 41, 42];
         sizes.forEach(size => {
-            const qty = selectedProduct[`size_${size}`];
+            const qty = Number(selectedProduct[`size_${size}`]) || 0;
+            const inCart = cart
+                .filter(i => i.product.id === selectedProduct.id && i.size === size)
+                .reduce((sum, i) => sum + i.quantity, 0);
+            const available = qty - inCart;
+
             const btn = document.createElement('button');
             btn.className = 'size-btn';
-            btn.textContent = `Size ${size} (${qty} left)`;
-            btn.disabled = qty === 0;
+            btn.textContent = `Size ${size} (${available} left)`;
+            btn.disabled = available <= 0;
             btn.onclick = () => addToCart(selectedProduct, size);
             sizeSelector.appendChild(btn);
         });
 
         document.getElementById('size-modal').classList.add('active');
-    }
+    };
 
     window.closeSizeModal = () => document.getElementById('size-modal').classList.remove('active');
 
-    // Add to Cart
+    // Returns available stock for a given product/size after cart reservations
+    function getAvailableStock(product, size) {
+        const stock = Number(product[`size_${size}`]) || 0;
+        const inCart = cart
+            .filter(i => i.product.id === product.id && i.size === size)
+            .reduce((sum, i) => sum + i.quantity, 0);
+        return stock - inCart;
+    }
+
     function addToCart(product, size) {
+        const available = getAvailableStock(product, size);
+        if (available <= 0) {
+            alert(`Size ${size} is out of stock.`);
+            closeSizeModal();
+            return;
+        }
+
         const existingItem = cart.find(item => item.product.id === product.id && item.size === size);
-        
         if (existingItem) {
             existingItem.quantity += 1;
         } else {
             cart.push({ product: product, size: size, quantity: 1 });
         }
-        
+
         closeSizeModal();
         renderCart();
+        // Re-render grid so sold-out cards update immediately
+        renderPOSGrid(allProducts);
     }
 
-    // Render Cart
     function renderCart() {
         const cartContainer = document.getElementById('cart-items');
         const totalEl = document.getElementById('cart-total');
@@ -251,11 +263,11 @@
 
         let total = 0;
         cartContainer.innerHTML = '';
-        
+
         cart.forEach((item, index) => {
             const itemTotal = item.product.price * item.quantity;
             total += itemTotal;
-            
+
             cartContainer.innerHTML += `
                 <div class="cart-item">
                   <div class="cart-item-info">
@@ -271,38 +283,66 @@
         });
 
         totalEl.textContent = new Intl.NumberFormat('en-KE', { style: 'currency', currency: 'KES' }).format(total);
-        checkoutBtn.disabled = false;
+        checkoutBtn.disabled = isCheckingOut;
     }
 
-    // Remove from Cart
     window.removeFromCart = function(index) {
         cart.splice(index, 1);
         renderCart();
-    }
+        renderPOSGrid(allProducts);
+    };
 
-    // Process Checkout
     async function processCheckout() {
+        if (isCheckingOut || cart.length === 0) return;
+
         const checkoutBtn = document.getElementById('checkout-btn');
+        isCheckingOut = true;
         checkoutBtn.textContent = "Processing...";
         checkoutBtn.disabled = true;
 
         try {
+            // 1. Re-fetch current stock for every cart item to guard against stale data / race conditions
+            const productIds = [...new Set(cart.map(i => i.product.id))];
+            const { data: freshProducts, error: freshError } = await supabaseClient
+                .from('products')
+                .select('*')
+                .in('id', productIds);
+
+            if (freshError) throw freshError;
+
+            const freshMap = {};
+            freshProducts.forEach(p => freshMap[p.id] = p);
+
+            // 2. Validate every line against fresh stock
+            for (const item of cart) {
+                const fresh = freshMap[item.product.id];
+                if (!fresh) {
+                    throw new Error(`Product "${item.product.name}" no longer exists.`);
+                }
+                const currentStock = Number(fresh[`size_${item.size}`]) || 0;
+                if (currentStock <= 0) {
+                    throw new Error(`"${item.product.name}" (Size ${item.size}) is out of stock.`);
+                }
+                if (item.quantity > currentStock) {
+                    throw new Error(`Only ${currentStock} of "${item.product.name}" (Size ${item.size}) left. Reduce quantity.`);
+                }
+            }
+
             const total = cart.reduce((sum, item) => sum + (item.product.price * item.quantity), 0);
             const receiptNumber = `SH-${Date.now().toString().slice(-6)}`;
-            
-            // 1. Format items for database (INCLUDING COST PRICE)
+
             const itemsData = cart.map(item => ({
                 id: item.product.id,
                 name: item.product.name,
                 size: item.size,
                 quantity: item.quantity,
                 price: item.product.price,
-                cost_price: item.product.cost_price || 0 // Snapshot the cost
+                cost_price: item.product.cost_price || 0
             }));
 
-            // 2. Save Sale to Database
             const { data: { session } } = await supabaseClient.auth.getSession();
-            
+
+            // 3. Save Sale
             const { error: saleError } = await supabaseClient.from('sales').insert([{
                 receipt_number: receiptNumber,
                 total_amount: total,
@@ -312,36 +352,41 @@
 
             if (saleError) throw saleError;
 
-            // 3. Update Inventory Stock
+            // 4. Update stock using FRESH values (and check for errors)
             for (const item of cart) {
-                const currentQty = item.product[`size_${item.size}`];
-                const newQty = currentQty - item.quantity;
-                
-                await supabaseClient
+                const fresh = freshMap[item.product.id];
+                const newQty = (Number(fresh[`size_${item.size}`]) || 0) - item.quantity;
+
+                const { error: updateError } = await supabaseClient
                     .from('products')
                     .update({ [`size_${item.size}`]: newQty })
                     .eq('id', item.product.id);
+
+                if (updateError) throw updateError;
             }
 
-            // 4. Show Receipt & Reset
+            // 5. Show receipt
             showReceipt(receiptNumber, total, itemsData);
+
+            // 6. Full refresh — reload products, clear cart, reset search
             cart = [];
+            document.getElementById('pos-search').value = '';
+            await loadPOSProducts();
             renderCart();
-            loadPOSProducts(); // Refresh grid
 
         } catch (error) {
             alert("Checkout failed: " + error.message);
+        } finally {
+            isCheckingOut = false;
             checkoutBtn.textContent = "Checkout";
-            checkoutBtn.disabled = false;
+            checkoutBtn.disabled = cart.length === 0;
         }
     }
 
-    // Show Receipt
     function showReceipt(receiptNo, total, items) {
         const date = new Date().toLocaleString();
         let itemsHtml = '';
-        
-        // VAT Calculation (Inclusive)
+
         let vatHtml = '';
         if (shopConfig && shopConfig.vat_rate > 0) {
             const vatAmount = total - (total / (1 + (shopConfig.vat_rate / 100)));
@@ -357,7 +402,6 @@
             `;
         });
 
-        // Fallbacks just in case settings are missing
         const shopName = shopConfig?.shop_name || "SoulHub";
         const shopAddress = shopConfig?.address || "Nairobi, Kenya";
         const shopPhone = shopConfig?.phone || "+254 700 000 000";
@@ -386,12 +430,11 @@
         document.getElementById('receipt-modal').classList.add('active');
     }
 
-    // Close Receipt Modal
     window.closeReceiptModal = () => {
         document.getElementById('receipt-modal').classList.remove('active');
         document.getElementById('checkout-btn').textContent = "Checkout";
-        document.getElementById('checkout-btn').disabled = false;
-    }
+        document.getElementById('checkout-btn').disabled = cart.length === 0;
+    };
   </script>
 </body>
 </html>
